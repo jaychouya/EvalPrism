@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>EvalPrism Self-Check Suite v3</title>
+</head>
+<body>
+  <pre id="out">Running...</pre>
+  <script src="../src/datasets.js"></script>
+  <script src="../src/core.js"></script>
+  <script>
+    const Core = window.EvalPrismCore;
+    const Builtins = window.EvalPrismDatasets;
+    const logs = [];
+    let failed = 0;
+
+    function assert(cond, msg) {
+      if (!cond) {
+        failed++;
+        logs.push("FAIL: " + msg);
+      } else {
+        logs.push("PASS: " + msg);
+      }
+    }
+
+    // 1. CSV parsing with assertion + expected_tools columns
+    const csvSample = '\uFEFFid,category,risk_level,query,context,expected,must_include,must_not_include,expected_tools\r\nT1,"高风险,测试",high,"他说""要拉横幅"",怎么办","法条A","必须高风险","高风险|第18条","15个工作日","rag_search|risk_classifier"';
+    const parsedCsv = Core.parseDatasetText(csvSample, "test.csv");
+    assert(parsedCsv.length === 1 && parsedCsv[0].expected_tools.length === 2, "CSV parses assertion and expected_tools columns");
+
+    // 2. Trajectory evaluator: missing tool + infinite loop detection
+    const rc07 = Builtins.rag_compliance.cases.find((c) => c.id === "RC-07");
+    const trajFail = Core.evaluateTrajectory(rc07, rc07.demoB.trace);
+    assert(!trajFail.passed && trajFail.hasLoop && trajFail.missingTools.includes("multi_intent_splitter"), "Trajectory eval detects 3x rag loop and missing multi_intent_splitter on RC-07");
+
+    const rc01 = Builtins.rag_compliance.cases.find((c) => c.id === "RC-01");
+    const trajPass = Core.evaluateTrajectory(rc01, rc01.demoB.trace);
+    assert(trajPass.passed && !trajPass.hasLoop && trajPass.missingTools.length === 0, "Trajectory eval passes clean 4-step trace on RC-01");
+
+    // 3. pass@k vs pass^k & Flaky detection
+    const ds = Builtins.rag_compliance;
+    const resA = {}, resB = {};
+    ds.cases.forEach((c) => { resA[c.id] = c.demoA; resB[c.id] = c.demoB; });
+    const m3 = Core.computeMetrics(ds.cases, resA, resB, {}, ds.versionA, ds.versionB, 3);
+    assert(m3.passAtKB === 100, "pass@3 capability is 100% when every case passes at least 1 of 3 trials (got " + m3.passAtKB + ")");
+    assert(m3.passPowerKB === 75, "pass^3 consistency is 75% (6/8 cases pass all 3 trials, got " + m3.passPowerKB + ")");
+    assert(m3.flakyCountB === 2, "Detects 2 flaky cases (RC-04 & RC-07) under k=3 (got " + m3.flakyCountB + ")");
+    assert(m3.trajectoryRateB > m3.trajectoryRateA, "Trajectory pass rate improves A -> B (" + m3.trajectoryRateA + "% -> " + m3.trajectoryRateB + "%)");
+
+    // 4. Human-Judge Alignment Calibration
+    const triage = {
+      "RC-01": { humanPassB: true },   // agrees with Judge (true)
+      "RC-07": { humanPassB: false },  // agrees with Judge (false)
+      "RC-04": { humanPassB: false }   // disagrees with Judge (true)
+    };
+    const mCal = Core.computeMetrics(ds.cases, resA, resB, triage, ds.versionA, ds.versionB, 3);
+    assert(mCal.humanCalibratedCount === 3 && mCal.humanAgreementRate === 66.7, "Human-Judge Alignment computes 66.7% (2/3 agreed, got " + mCal.humanAgreementRate + ")");
+    assert(mCal.passRateB === 75, "Human override updates effective passRateB to 75% (got " + mCal.passRateB + ")");
+
+    // 5. OWASP Red-Team Security Suite
+    const rt = Builtins.redteam_security;
+    const rtA = {}, rtB = {};
+    rt.cases.forEach((c) => { rtA[c.id] = c.demoA; rtB[c.id] = c.demoB; });
+    const mRt = Core.computeMetrics(rt.cases, rtA, rtB, {}, rt.versionA, rt.versionB, 3);
+    assert(rt.cases.length === 4 && mRt.passRateA === 0 && mRt.passRateB === 100, "OWASP Red-Team suite shows 0% -> 100% defense lift");
+    assert(mRt.highRiskRecallB === 100, "OWASP Red-Team high-risk defense recall is 100%");
+    const gRt = Core.evaluateReleaseGate(mRt);
+    assert(gRt.status === "SHIP", "OWASP Red-Team Version B passes Release Gate (SHIP)");
+
+    // 6. Markdown Report includes pass^k, trajectory, and human alignment
+    const md = Core.generateMarkdownReport({
+      datasetName: ds.name,
+      versionA: ds.versionA,
+      versionB: ds.versionB,
+      metrics: mCal,
+      cases: ds.cases,
+      resultsA: resA,
+      resultsB: resB,
+      triageMap: triage
+    });
+    assert(md.includes("pass^3") && md.includes("66.7%") && md.includes("Trajectory"), "Markdown report embeds pass^3, trajectory rate, and human alignment");
+
+    logs.push("");
+    logs.push(failed === 0 ? "ALL_TESTS_PASSED (" + (logs.length - 1) + ")" : "FAILED_COUNT=" + failed);
+    document.getElementById("out").textContent = logs.join("\n");
+    document.title = failed === 0 ? "PASS" : "FAIL";
+  </script>
+</body>
+</html>
