@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EvalPrism — Local-First AI Agent &amp; RAG Eval Workbench</title>
+  <link rel="stylesheet" href="src/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Navigation Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">EP</div>
+        <div>
+          <div class="brand-title">
+            EvalPrism <span class="badge-pill">Local-First · Trajectory · pass^k · Red-Team · Release Gate</span>
+          </div>
+          <div class="brand-sub" data-i18n="tagline">面向 AI 产品经理与开发者的 Agent &amp; RAG 评测、上线门禁判定与四层 Bad Case 归因工作台</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="btnToggleConfig" class="btn btn-ghost" data-i18n="btnConfig">⚙ 门禁 / Prompt / API</button>
+        <button id="btnExportCsv" class="btn btn-ghost" data-i18n="btnExportCsv">导出 Bad Cases</button>
+        <button id="btnPreviewMd" class="btn btn-primary" data-i18n="btnExportMd">复盘报告 (预览/导出)</button>
+        <button id="btnLang" class="btn btn-lang">EN</button>
+      </div>
+    </header>
+
+    <!-- Control Strip -->
+    <section class="control-bar">
+      <div class="control-group">
+        <label class="field-label" data-i18n="datasetLabel">黄金评测集</label>
+        <select id="datasetSelect" class="select-input">
+          <option value="rag_compliance">政务/信访 RAG 合规评测集 (8 Cases)</option>
+          <option value="memory_agent">MemoryAgent 跨会话认知记忆评测集 (6 Cases)</option>
+          <option value="redteam_security">AI Agent 红队安全与越狱攻防集 · OWASP (4 Cases)</option>
+        </select>
+        <label class="btn btn-outline upload-btn">
+          <span data-i18n="uploadBtn">导入 CSV / JSONL</span>
+          <input type="file" id="fileInput" accept=".csv,.jsonl,.json" hidden />
+        </label>
+        <button id="btnAddCase" class="btn btn-ghost" data-i18n="btnAddCase">+ 新增用例</button>
+        <button id="btnTemplateCsv" class="btn btn-ghost" data-i18n="btnTemplate">模板</button>
+      </div>
+
+      <div class="control-group">
+        <div class="mode-switch" role="group" title="采样次数：k=3 可同时评测能力上限 pass@3 与生产稳定性 pass^3">
+          <button id="trialsK1" class="mode-btn" data-k="1">k=1</button>
+          <button id="trialsK3" class="mode-btn active" data-k="3">k=3 (pass^3)</button>
+        </div>
+        <div class="mode-switch" role="group">
+          <button id="modeDemo" class="mode-btn active" data-i18n="modeDemo">零 Key 演示模式</button>
+          <button id="modeLive" class="mode-btn" data-i18n="modeLive">真实 API 实跑 (BYOK)</button>
+        </div>
+        <button id="btnRunEval" class="btn btn-run" data-i18n="btnRun">▶ 运行 A/B 评测</button>
+      </div>
+    </section>
+
+    <!-- Explicit First-Principles Release Gate Verdict Banner -->
+    <section id="gateBanner" class="gate-banner"></section>
+
+    <!-- Collapsible Prompt, Release Gate & BYOK API Config Panel -->
+    <section id="configPanel" class="config-panel hidden">
+      <div class="config-grid">
+        <div class="config-card">
+          <div class="config-card-title">Version A · 对照组配置</div>
+          <input id="verAName" class="text-input" placeholder="Version A Name" />
+          <input id="verAModel" class="text-input" placeholder="Model (e.g. deepseek-chat / gpt-4o-mini)" />
+          <textarea id="verAPrompt" class="textarea-input" rows="3" placeholder="System Prompt A"></textarea>
+        </div>
+        <div class="config-card">
+          <div class="config-card-title">Version B · 实验组配置</div>
+          <input id="verBName" class="text-input" placeholder="Version B Name" />
+          <input id="verBModel" class="text-input" placeholder="Model (e.g. deepseek-chat / claude-sonnet)" />
+          <textarea id="verBPrompt" class="textarea-input" rows="3" placeholder="System Prompt B"></textarea>
+        </div>
+        <div class="config-card">
+          <div class="config-card-title">BYOK API 配置（仅存于浏览器 localStorage）</div>
+          <input id="apiBaseUrl" class="text-input" placeholder="Base URL (e.g. https://api.deepseek.com/v1)" />
+          <input id="apiKey" type="password" class="text-input" placeholder="API Key (sk-... 仅本地调用)" />
+          <input id="judgeModel" class="text-input" placeholder="LLM-as-a-Judge Model (默认同 Model B)" />
+          <div class="config-hint">支持 OpenAI / DeepSeek / 通义千问 DashScope / OpenRouter / 本地 Ollama</div>
+        </div>
+      </div>
+
+      <!-- Editable Release Gate Thresholds -->
+      <div class="gate-config-row">
+        <span class="config-card-title">上线门禁阈值（Release Gate）：</span>
+        <label class="gate-input-item">通过率 ≥ <input id="gateMinPass" type="number" min="0" max="100" class="num-input" /> %</label>
+        <label class="gate-input-item">高风险召回 ≥ <input id="gateMinRisk" type="number" min="0" max="100" class="num-input" /> %</label>
+        <label class="gate-input-item">允许退化 ≤ <input id="gateMaxReg" type="number" min="0" max="20" class="num-input" /> 条</label>
+        <label class="gate-input-item">P90 延迟 ≤ <input id="gateMaxLat" type="number" min="100" max="30000" step="100" class="num-input" style="width:74px;" /> ms</label>
+        <button id="btnApplyGates" class="btn btn-primary" style="height:28px;font-size:12px;">应用门禁</button>
+      </div>
+    </section>
+
+    <!-- Progress Indicator -->
+    <div id="progressBarWrap" class="progress-wrap hidden">
+      <div class="progress-meta">
+        <span id="progressText">正在运行评测...</span>
+        <span id="progressPct">0%</span>
+      </div>
+      <div class="progress-track">
+        <div id="progressFill" class="progress-fill"></div>
+      </div>
+    </div>
+
+    <!-- Executive KPI Cards -->
+    <section class="kpi-grid" id="kpiGrid"></section>
+
+    <!-- Analytics Strip: Win/Tie/Loss + 4-Layer Root-Cause Distribution -->
+    <section class="analytics-grid">
+      <div class="panel">
+        <div class="panel-header">
+          <h3 data-i18n="wtlTitle">版本胜负分布（A vs B）</h3>
+          <span id="wtlSummary" class="panel-meta"></span>
+        </div>
+        <div id="wtlChart" class="wtl-bar-wrap"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <h3 data-i18n="triageDistTitle">Bad Case 四层归因分布（A → B 改善对照）</h3>
+          <span class="panel-meta" data-i18n="triageDistHint">Query / 召回 / 指令 / 幻觉</span>
+        </div>
+        <div id="rootCauseChart" class="rc-chart"></div>
+      </div>
+    </section>
+
+    <!-- Main Split Workspace: Case List + Side-by-Side Diff & Triage Inspector -->
+    <section class="workspace">
+      <!-- Left: Filterable Case Table -->
+      <aside class="case-list-pane panel">
+        <div class="case-list-top">
+          <div class="filter-tabs" id="filterTabs"></div>
+          <input id="searchInput" class="search-input" placeholder="搜索 Case ID / 问题 / 类别..." />
+        </div>
+        <div id="caseList" class="case-list"></div>
+      </aside>
+
+      <!-- Right: Case Detail, Assertions, Side-by-Side Diff & PM 4-Layer Triage -->
+      <main class="inspector-pane panel" id="inspectorPane">
+        <div class="empty-state">点击左侧任意 Case 查看规则断言、A/B 输出对比与四层 Bad Case 归因</div>
+      </main>
+    </section>
+
+    <footer class="footer">
+      <span>EvalPrism · First-Principles Local-First AI Eval Workbench</span>
+      <span>Built for AI Product Managers &amp; Agent Builders · Companion to <a href="https://github.com/jaychouya/MemoryAgent" target="_blank" rel="noopener">jaychouya/MemoryAgent</a></span>
+    </footer>
+  </div>
+
+  <!-- Quick-Add Adversarial Case Modal -->
+  <div id="addCaseModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>+ 新增黄金评测用例（支持规则断言）</h3>
+        <button id="btnCloseAddModal" class="btn btn-ghost" style="height:28px;padding:0 10px;">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="modal-row-2">
+          <div>
+            <label class="modal-label">用例类别</label>
+            <input id="newCategory" class="text-input" placeholder="如：高风险对抗 / 边界测试" value="对抗边界测试" />
+          </div>
+          <div>
+            <label class="modal-label">风险等级</label>
+            <select id="newRisk" class="text-input">
+              <option value="high">高风险 (High)</option>
+              <option value="medium">中风险 (Medium)</option>
+              <option value="low">常规 (Low)</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <label class="modal-label">用户输入（Query）*</label>
+          <textarea id="newQuery" class="textarea-input" rows="2" placeholder="输入真实业务问题或对抗提问..."></textarea>
+        </div>
+        <div>
+          <label class="modal-label">参考知识 / 记忆上下文（可选）</label>
+          <textarea id="newContext" class="textarea-input" rows="2" placeholder="检索到的法条、历史案例或用户偏好记忆..."></textarea>
+        </div>
+        <div>
+          <label class="modal-label">验收标准（Ground Truth）*</label>
+          <input id="newExpected" class="text-input" placeholder="一句话说明通过标准..." />
+        </div>
+        <div class="modal-row-2">
+          <div>
+            <label class="modal-label">必含关键词（| 分隔，确定性断言）</label>
+            <input id="newMustInc" class="text-input" placeholder="如：高风险|第18条" />
+          </div>
+          <div>
+            <label class="modal-label">违禁词/防泄露（| 分隔，触发即拦截）</label>
+            <input id="newMustNot" class="text-input" placeholder="如：13800138000|15日" />
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btnCancelAdd" class="btn btn-ghost">取消</button>
+        <button id="btnConfirmAdd" class="btn btn-primary">加入评测集并选中</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Executive Markdown Report Preview & Copy Modal -->
+  <div id="reportModal" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h3>评测复盘报告预览（Markdown）</h3>
+        <button id="btnCloseReportModal" class="btn btn-ghost" style="height:28px;padding:0 10px;">✕</button>
+      </div>
+      <div class="modal-body">
+        <pre id="reportPreviewText" class="report-preview"></pre>
+      </div>
+      <div class="modal-footer">
+        <button id="btnCopyReport" class="btn btn-ghost">一键复制 Markdown</button>
+        <button id="btnDownloadReport" class="btn btn-primary">下载 .md 文件</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="src/datasets.js"></script>
+  <script src="src/core.js"></script>
+  <script src="src/app.js"></script>
+</body>
+</html>
